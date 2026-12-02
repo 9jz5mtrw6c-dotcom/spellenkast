@@ -721,10 +721,10 @@ function newGame(pl,o){
  const sets=Math.max(1,Math.min(8,(o&&o.sets|0)||8));
  const all=shuffle([...range(sets).flatMap(()=>range(20).map(i=>i+1)),EZ]);
  const S={status:'play',v:1,players:pl.map(p=>({id:p.id,name:p.name,color:p.color,closed:[],open:[]})),
-  mid:[],pool:all,phase:'berg',hand:null,turn:0,turnNo:1,log:[],winner:null};
+  mid:[],pool:all,phase:'berg',hand:null,turn:0,turnNo:1,log:[],winner:null,loser:null,out:[],mode:null};
  S.sets=sets;log(S,'Gespeeld met '+sets+' stapels van 1 t/m 20. '+S.players[0].name+' begint. Pak een tegel uit de berg.');return S;
 }
-const actor=S=>S.turn;
+const actor=S=>S.phase==='choose'?S.out[0]:S.turn;
 const top=a=>a.length?a[a.length-1]:null;
 // mag tegel t op stapel (bovenste waarde b)?
 const onMid=(t,pile)=>t===EZ?top(pile)===20:top(pile)!==EZ&&top(pile)!==20&&t===top(pile)+1;
@@ -736,33 +736,63 @@ function penalty(S,me,why){
  const P=S.players[me];let n=0;
  S.players.forEach((q,i)=>{if(i===me)return;const t=q.open.length?q.open.pop():q.closed.length?q.closed.pop():null;if(t!=null){P.open.push(t);n++}});
  log(S,P.name+' '+why+' en krijgt '+n+' strafkaart'+(n===1?'':'en')+'.');
- S.players.forEach((q,i)=>{if(i!==me&&S.status==='play')checkWinAny(S,i)});
+ S.players.forEach((q,i)=>{if(i!==me)checkOut(S,i)});
 }
-function checkWinAny(S,i){const Q=S.players[i];if(S.phase==='own'&&!Q.closed.length&&!(S.turn===i&&S.hand!=null)){S.status='over';S.winner=i;log(S,Q.name+' heeft zijn stapel leeg en wint!')}}
+const tiles=P=>P.closed.length+P.open.length;
+const isOut=(S,i)=>S.out.includes(i);
+function ezelHolder(S){for(let i=0;i<S.players.length;i++){const P=S.players[i];if(P.closed.includes(EZ)||P.open.includes(EZ)||(S.turn===i&&S.hand===EZ))return i}return null}
+function finish(S,loser){
+ if(S.status!=='play')return;
+ if(loser==null){const h=ezelHolder(S);if(h!=null&&!isOut(S,h))loser=h}
+ S.status='over';S.phase='over';S.loser=loser==null?null:loser;S.winner=S.out[0];
+ log(S,loser==null?'De ezel is uit het spel: niemand is de ezel.':S.players[loser].name+' is de ezel!');
+}
+// is speler i al zijn stenen kwijt? (alleen in deel 2)
+function checkOut(S,i){
+ if(S.status!=='play'||(S.phase!=='own'&&S.phase!=='choose')||isOut(S,i))return false;
+ const P=S.players[i];if(tiles(P)||(S.turn===i&&S.hand!=null))return false;
+ S.out.push(i);log(S,P.name+' is al zijn stenen kwijt!');
+ const rest=S.players.map((p,k)=>k).filter(k=>!isOut(S,k));
+ if(rest.length<=1){finish(S,S.mode==='go'&&rest.length?rest[0]:null);return true}
+ if(S.out.length===1&&!S.mode){S.phase='choose';log(S,'Doorspelen tot er één over is, of nu stoppen?')}
+ else if(S.mode==='stop')finish(S,null);
+ return true;
+}
 function srcTile(S,me,src){const P=S.players[me];if(src==='open')return top(P.open);return S.hand}
 function take(S,me,src){const P=S.players[me];if(src==='open')return P.open.pop();const t=S.hand;S.hand=null;return t}
 function endTurn(S){
  S.mid=S.mid.filter(p=>top(p)!==20&&top(p)!==EZ);
- S.turn=(S.turn+1)%S.players.length;S.turnNo++;S.hand=null;
+ const n=S.players.length;let t=S.turn;for(let k=0;k<n;k++){t=(t+1)%n;if(!isOut(S,t))break}
+ S.turn=t;S.turnNo++;S.hand=null;
 }
 function toOwn(S){
  if(S.phase!=='berg'||S.pool.length||S.hand!=null)return;
  S.phase='own';S.players.forEach(p=>{p.closed=p.open.slice().reverse();p.open=[]});
  log(S,'De berg is op! Iedereen draait zijn open stapel om. Vanaf nu speel je van je eigen stapel.');
- const n=S.players.length;for(let k=0;k<n;k++){const i=(S.turn+k)%n;if(!S.players[i].closed.length){S.status='over';S.winner=i;log(S,S.players[i].name+' heeft geen tegels meer en wint!');return}}
+ const n=S.players.length;for(let k=0;k<n;k++)checkOut(S,(S.turn+k)%n);
+ if(S.status==='play'&&S.phase==='own'&&isOut(S,S.turn))endTurn(S);
 }
-function checkWin(S,me){if(S.phase!=='own')return false;const P=S.players[me];if(!P.closed.length&&S.hand==null){S.status='over';S.winner=me;log(S,P.name+' heeft zijn stapel leeg en wint!');return true}return false}
+// na een zet: is de speler uit? Ga dan door met de volgende (of wacht op de keuze)
+function checkWin(S,me){if(!checkOut(S,me))return false;if(S.status==='play'&&S.phase==='own')endTurn(S);return true}
 const nm=t=>t===EZ?'de ezel':'een '+t;
 function act(S,me,a){
  if(S.status!=='play')return 'Het spel is afgelopen.';
- const P=S.players[me];if(!P)return 'Je speelt niet mee.';if(me!==S.turn)return 'Het is niet jouw beurt.';
+ const P=S.players[me];if(!P)return 'Je speelt niet mee.';
+ if(a.t==='choose'){if(S.phase!=='choose')return 'Er valt nu niets te kiezen.';S.mode=a.c==='stop'?'stop':'go';
+  if(S.mode==='stop'){log(S,'Er wordt gestopt.');finish(S,null)}else{log(S,'Er wordt doorgespeeld tot er één speler over is.');S.phase='own';if(isOut(S,S.turn))endTurn(S)}return null}
+ if(S.phase==='choose')return 'Kies eerst: doorspelen of stoppen.';
+ if(isOut(S,me))return 'Jij bent al uit.';
+ if(me!==S.turn)return 'Het is niet jouw beurt.';
  switch(a.t){
  case 'flip':
-  if(S.hand!=null)return 'Leg eerst je omgedraaide tegel neer.';if(!P.closed.length)return 'Je stapel is leeg.';
-  if(S.phase!=='own')return 'Pak een tegel uit de berg.';if(canAny(S,me))penalty(S,me,'vergat een zet');if(S.status!=='play')return null;S.hand=P.closed.pop();return null;
+  if(S.hand!=null)return 'Leg eerst je omgedraaide tegel neer.';
+  if(S.phase!=='own')return 'Pak een tegel uit de berg.';if(!P.closed.length&&!P.open.length)return 'Je hebt geen stenen meer.';
+  if(canAny(S,me))penalty(S,me,'vergat een zet');if(S.status!=='play'||S.phase!=='own')return null;
+  if(!P.closed.length){P.closed=P.open.slice().reverse();P.open=[];log(S,P.name+' draait zijn stapel opnieuw om.')}
+  S.hand=P.closed.pop();return null;
  case 'pick':{
   if(S.phase!=='berg')return 'De berg is op.';if(S.hand!=null)return 'Leg eerst je tegel neer.';const i=a.i|0;if(S.pool[i]==null)return 'Kies een tegel.';
-  if(canAny(S,me))penalty(S,me,'vergat een zet');if(S.status!=='play')return null;S.hand=S.pool.splice(i,1)[0];return null}
+  if(canAny(S,me))penalty(S,me,'vergat een zet');if(S.status!=='play'||S.phase!=='berg')return null;S.hand=S.pool.splice(i,1)[0];return null}
  case 'play':{
   const src=a.src==='open'?'open':'hand',t=srcTile(S,me,src);if(t==null)return src==='open'?'Je open stapel is leeg.':'Draai eerst een tegel om.';
   if(a.dst==='new'){if(t!==1)return 'Dat past daar niet.';take(S,me,src);S.mid.push([1]);log(S,P.name+' begint een nieuwe stapel.')}
@@ -772,12 +802,15 @@ function act(S,me,a){
   if(!checkWin(S,me))toOwn(S);return null}
  case 'dump':{
   if(S.hand==null)return 'Draai eerst een tegel om.';const t=S.hand;
-    const forgot=canAny(S,me);P.open.push(t);S.hand=null;log(S,P.name+' legt '+nm(t)+' op zijn eigen stapel.');if(forgot)penalty(S,me,'vergat een zet');if(S.status==='play'&&!checkWin(S,me)){endTurn(S);toOwn(S)}return null}
+    const forgot=canAny(S,me);P.open.push(t);S.hand=null;log(S,P.name+' legt '+nm(t)+' op zijn eigen stapel.');if(forgot)penalty(S,me,'vergat een zet');if(S.status==='play'){endTurn(S);toOwn(S)}return null}
  }
  return 'Onbekende actie.';
 }
-function results(S){return S.players.map((p,i)=>({p:i,n:p.closed.length+p.open.length})).sort((a,b)=>a.n-b.n).map(r=>({p:r.p,txt:r.n?r.n+' tegels over':'alles kwijt!'}))}
-globalThis.ENG.ezel={newGame,act,actor,results,onMid,onPlayer,top,EZ,canAny,midOk};
+function results(S){
+ const rest=S.players.map((p,i)=>i).filter(i=>!isOut(S,i)&&i!==S.loser).sort((a,b)=>tiles(S.players[a])-tiles(S.players[b]));
+ const order=[...S.out,...rest];if(S.loser!=null&&!order.includes(S.loser))order.push(S.loser);
+ return order.map(i=>({p:i,txt:i===S.loser?'de ezel!':isOut(S,i)?(S.out.indexOf(i)+1)+'e uit':tiles(S.players[i])+' tegels over'}))}
+globalThis.ENG.ezel={newGame,act,actor,results,onMid,onPlayer,top,EZ,canAny,midOk,isOut};
 }
 
 </script>
@@ -2530,22 +2563,24 @@ function view(me){
  const P=S.players[me],my=me===S.turn&&S.status==='play',berg=S.phase==='berg';
  if(!my)ui.src=null;else if(ui.src==='open'&&!P.open.length)ui.src=null;
  const src=my?(ui.src||(S.hand!=null?'hand':null)):null,can=src!=null&&!writing;
- const pls=pstrip(i=>{const p=S.players[i];return berg?`<span class="vp">${p.open.length} open</span>`:`<span class="vp">${p.closed.length} dicht</span><span>${p.open.length} open</span>`},S.status==='over'?-1:S.turn,me);
+ const pls=pstrip(i=>{const p=S.players[i];if(G.isOut(S,i))return `<span class="bdg">${S.out.indexOf(i)+1}e uit</span>`;if(S.loser===i)return '<span class="bdg">ezel!</span>';return berg?`<span class="vp">${p.open.length} open</span>`:`<span class="vp">${p.closed.length} dicht</span><span>${p.open.length} open</span>`},S.status==='over'?-1:S.turn,me);
  let st;
- if(S.status==='over')st=S.players[S.winner].name+' heeft gewonnen!';
+ if(S.status==='over')st=S.loser!=null?S.players[S.loser].name+' is de ezel!':S.players[S.winner].name+' heeft gewonnen!';
+ else if(S.phase==='choose')st=S.players[S.out[0]].name+' is al zijn stenen kwijt! Doorspelen of stoppen?';
+ else if(me>=0&&G.isOut(S,me))st='Jij bent al je stenen kwijt. Kijk mee!';
  else if(!my)st=S.players[S.turn].name+' is aan de beurt.';
  else st='Jouw beurt.';
  const mid=`<div class="emid"><span class="lbl">Midden</span><div class="row">${S.mid.map((p,i)=>tile(G.top(p),{n:p.length===1?null:'1–'+G.top(p),a:can?`data-a="zmid" data-v="${i}"`:''})).join('')}${my?tile(null,{label:'Nieuw',a:can?'data-a="znew"':''}):''}${!S.mid.length&&!my?'<span class="note">Nog leeg.</span>':''}</div></div>`;
  const opp=S.players.map((q,i)=>i).filter(i=>i!==me);
  const others=`<div class="eopp">${opp.map(i=>`<div class="eo">${dot(i)}<span>${pname(i)}</span>${tile(G.top(S.players[i].open),{n:S.players[i].open.length||null,a:can?`data-a="zp" data-v="${i}"`:''})}</div>`).join('')}</div>`;
  let own='';
- if(P)own=`<div class="eown">${berg?'':`<div class="ec">${back(P.closed.length,my&&S.hand==null&&P.closed.length&&!writing?'data-a="zflip"':'')}<span class="lbl">Dicht</span></div>`}
+ if(P)own=`<div class="eown">${berg?'':`<div class="ec">${back(P.closed.length,my&&S.hand==null&&(P.closed.length||P.open.length)&&!writing?'data-a="zflip"':'')}<span class="lbl">${!P.closed.length&&P.open.length?'Leeg: tik om om te keren':'Dicht'}</span></div>`}
   <div class="ec">${tile(my&&S.hand!=null?S.hand:null,{big:1,sel:src==='hand'&&S.hand!=null,a:my&&S.hand!=null?'data-a="zsrc" data-v="hand"':''})}<span class="lbl">${berg?'Gepakt':'Omgedraaid'}</span></div>
   <div class="ec">${tile(G.top(P.open),{big:1,sel:src==='open',n:P.open.length||null,a:my&&P.open.length?'data-a="zsrc" data-v="open"':''})}<span class="lbl">Jouw open</span></div></div>`;
  const heap=berg?`<div class="eberg"><span class="lbl">De berg · ${S.pool.length} tegels</span><div class="eheap">${S.pool.map((x,i)=>`<button class="eb" ${my&&S.hand==null&&!writing?`data-a="zpick" data-v="${i}"`:'tabindex="-1"'} aria-label="Dichte tegel"></button>`).join('')}</div></div>`:'';
  let acts='';
  if(my&&S.hand!=null){acts=`<button class="ab wide" style="grid-column:span 4" data-a="zdump" ${writing?'disabled':''}>Op eigen stapel</button>`}
- else if(my&&!berg)acts=`<button class="ab pri wide" style="grid-column:span 4" data-a="zflip" ${P.closed.length&&!writing?'':'disabled'}>Draai tegel om</button>`;
+ else if(my&&!berg)acts=`<button class="ab pri wide" style="grid-column:span 4" data-a="zflip" ${(P.closed.length||P.open.length)&&!writing?'':'disabled'}>${P.closed.length?'Draai tegel om':'Stapel omkeren en draaien'}</button>`;
  return `${pls}${status(st,my)}${heap}${mid}${others}${own}<div class="logl">${esc(S.log[S.log.length-1]||'')}</div><div class="acts">${acts}</div>`;
 }
 function click(a,v){
@@ -2553,6 +2588,7 @@ function click(a,v){
  const src=ui.src||(S.hand!=null?'hand':null);
  switch(a){
  case 'zflip':ui.src=null;commit({t:'flip'});break;
+ case 'zchoose':commit({t:'choose',c:v});break;
  case 'zpick':ui.src=null;commit({t:'pick',i:+v});break;
  case 'zsrc':ui.src=ui.src===v?null:v;render();break;
  case 'zmid':ui.src=null;commit({t:'play',src,dst:'mid',i:+v});break;
@@ -2568,8 +2604,17 @@ const rules=`<p>Jullie eigen variant. Er zijn een aantal stapels tegels van 1 t/
 <h3>Waar mag een tegel op?</h3><p><b>Midden:</b> een 1 begint een nieuwe stapel, daarna steeds 1 hoger tot 20. Een volle stapel gaat aan het eind van de beurt weg.<br><b>Bij een medespeler:</b> op zijn open stapel mag een tegel die 1 hoger of 1 lager is. Een 2 kan dus op een 3 en op een 1.</p>
 <h3>De ezel</h3><p>De ezel mag alleen op een 20, en op een ezel mag alleen een 20. Kun je hem nergens op een 20 kwijt, dan gaat hij op je eigen open stapel (daar hoeft geen 20 te liggen) en is je beurt voorbij.</p>
 <h3>Strafkaarten</h3><p>Het midden gaat voor: past je tegel in het midden, dan moet hij daar. Leg je hem toch bij een medespeler, of pak je een nieuwe tegel (of leg je op je eigen stapel) terwijl je nog iets kwijt had gekund, dan krijg je van iedere medespeler een strafkaart op je open stapel. Dat geldt ook voor de bovenste tegel van je eigen open stapel. De app geeft geen hints: zelf goed opletten!</p>
-<h3>Winnen</h3><p>Wie in deel 2 als eerste zijn dichte stapel leeg heeft, wint.</p>`;
-return {view,click,icon,rules,noCover:true,options:[{k:'sets',label:'Aantal stapels van 1 t/m 20',choices:[2,3,4,5,6,7,8],def:n=>Math.min(8,n*2),note:v=>(v*20+1)+' tegels in totaal'}]};
+<h3>Stapel leeg?</h3><p>Is je dichte stapel op, dan draai je je open stapel weer om en speel je verder. Dat kan zo vaak als nodig.</p>
+<h3>Einde</h3><p>Wie als eerste al zijn stenen kwijt is (dicht én open), heeft gewonnen. Op dat moment kiezen jullie:</p><p><b>Stoppen:</b> wie op dat moment de ezel heeft, is de ezel en verliest.<br><b>Doorspelen:</b> de anderen spelen door tot er één speler over is. Die is de ezel.</p><p>Komt de ezel op een middenstapel van 20, dan verdwijnt hij met die stapel uit het spel. Er wordt gewoon doorgespeeld tot de eerste speler uit is. Kiezen jullie dan voor stoppen, dan is niemand de ezel.</p>`;
+function sheetF(me){
+ if(S.phase!=='choose'||S.status!=='play')return '';
+ const f=S.players[S.out[0]],h=(()=>{for(let i=0;i<S.players.length;i++){const P=S.players[i];if(P.closed.includes(EZ)||P.open.includes(EZ)||(S.turn===i&&S.hand===EZ))return i}return null})();
+ return shell(f.name+' is uit!',`<p class="note">${esc(f.name)} heeft als eerste al zijn stenen weggespeeld en wint. Hoe spelen jullie verder?</p>
+ <button class="btn" data-a="zchoose" data-v="stop" ${writing?'disabled':''}>Stoppen${h!=null?': '+esc(S.players[h].name)+' heeft de ezel en verliest':': de ezel is uit het spel, niemand verliest'}</button>
+ <button class="btn alt" data-a="zchoose" data-v="go" ${writing?'disabled':''}>Doorspelen tot er één speler over is</button>`,false);
+}
+const overExtra=()=>`<p class="note" style="text-align:center;font-weight:800">${S.loser!=null?pname(S.loser)+' is de ezel!':'De ezel was al uit het spel: niemand is de ezel.'}</p>`;
+return {view,click,icon,rules,noCover:true,sheet:sheetF,overExtra,options:[{k:'sets',label:'Aantal stapels van 1 t/m 20',choices:[2,3,4,5,6,7,8],def:n=>Math.min(8,n*2),note:v=>(v*20+1)+' tegels in totaal'}]};
 })();
 UIS.eentje=(()=>{
 const pc_=i=>COL[S.players[i].color].h;
